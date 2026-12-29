@@ -1,0 +1,15 @@
+# build
+target/
+build/
+
+# runtime
+datasets/
+*.img
+
+# ide
+.idea/
+.vscode/
+
+# logs
+logs/
+*.log
