@@ -4,7 +4,7 @@ use crate::disk::Disk;
 use crate::error::DiskError;
 use crate::fat::{EOF, Fat};
 
-pub const DIRENT_SIZE: usize = 32;
+pub const DIRENT_SIZE: usize = 40;
 pub const NAME_LEN: usize = 23;
 pub const ATTR_DIR: u8 = 0b0000_0001;
 
@@ -75,6 +75,8 @@ impl DirEntry {
         buf[23] = self.attr;
         buf[24..28].copy_from_slice(&self.first_block.to_le_bytes());
         buf[28..32].copy_from_slice(&self.size.to_le_bytes());
+        buf[32..36].copy_from_slice(&self.ctime.to_le_bytes());
+        buf[36..40].copy_from_slice(&self.mtime.to_le_bytes());
         buf
     }
 
@@ -86,8 +88,8 @@ impl DirEntry {
             attr: buf[23],
             first_block: u32::from_le_bytes(buf[24..28].try_into().unwrap()),
             size: u32::from_le_bytes(buf[28..32].try_into().unwrap()),
-            ctime: 0,
-            mtime: 0,
+            ctime: u32::from_le_bytes(buf[32..36].try_into().unwrap()),
+            mtime: u32::from_le_bytes(buf[36..40].try_into().unwrap()),
         }
     }
 }

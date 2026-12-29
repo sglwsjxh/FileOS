@@ -1,5 +1,7 @@
 use std::io::{self, BufRead, IsTerminal, Write};
 
+#[path = "cmd.rs"]
+pub(crate) mod cmd;
 #[path = "src/dirent.rs"]
 pub(crate) mod dirent;
 #[path = "src/disk.rs"]
@@ -110,7 +112,10 @@ fn main() {
 }
 
 fn pipe_ok(cmd: &str) -> bool {
-    matches!(cmd, "dir" | "ls" | "pwd" | "df" | "grep" | "wc")
+    matches!(
+        cmd,
+        "dir" | "ls" | "pwd" | "df" | "grep" | "wc" | "echo" | "cat" | "head" | "tail"
+    )
 }
 
 fn exec(fos: &mut FileOs, toks: &[&str], feed: Option<&str>, mid: bool) -> (String, bool) {
@@ -126,31 +131,39 @@ fn exec(fos: &mut FileOs, toks: &[&str], feed: Option<&str>, mid: bool) -> (Stri
         "mkdir" => {
             let fl = flags::parse(&toks[1..]);
             if fl.args.is_empty() {
-                eprintln!("用法: mkdir <path>");
-            } else {
-                for p in &fl.args {
-                    if let Err(e) = fos.mkdir(p) {
-                        eprintln!("mkdir 失败: {e}");
-                    }
-                }
+                eprintln!("用法: mkdir [-p] <path>");
+            } else if let Err(e) = cmd::mkdir_p(fos, &fl) {
+                eprintln!("mkdir 失败: {e}");
             }
         }
         "dir" | "ls" => {
             let fl = flags::parse(&toks[1..]);
-            let p = fl.args.first().map(|s| s.as_str());
-            match fos.list(p) {
-                Ok(ents) => {
-                    let mut out = String::new();
-                    for e in &ents {
-                        if e.is_hidden() && !flags::has(&fl, 'a') {
-                            continue;
-                        }
-                        let tag = if e.is_dir() { "[dir]" } else { "[file]" };
-                        out.push_str(&format!("{tag:<6}{:<24}{:>10}\n", e.name_str(), e.size));
-                    }
-                    return (out.trim_end().to_string(), true);
-                }
+            match cmd::ls(fos, &fl) {
+                Ok(out) => return (out, true),
                 Err(e) => eprintln!("ls 失败: {e}"),
+            }
+        }
+        "echo" => match cmd::echo(fos, toks) {
+            Ok(out) => return (out, true),
+            Err(e) => eprintln!("echo 失败: {e}"),
+        },
+        "cat" => {
+            let fl = flags::parse(&toks[1..]);
+            match cmd::cat(fos, &fl, feed) {
+                Ok(out) => return (out, true),
+                Err(e) => eprintln!("cat 失败: {e}"),
+            }
+        }
+        "head" | "tail" => {
+            let fl = flags::parse(&toks[1..]);
+            let r = if toks[0] == "head" {
+                cmd::head(fos, &fl, feed)
+            } else {
+                cmd::tail(fos, &fl, feed)
+            };
+            match r {
+                Ok(out) => return (out, true),
+                Err(e) => eprintln!("{} 失败: {e}", toks[0]),
             }
         }
         "cd" => {
@@ -268,7 +281,29 @@ fn exec(fos: &mut FileOs, toks: &[&str], feed: Option<&str>, mid: bool) -> (Stri
             let fl = flags::parse(&toks[1..]);
             match fl.args.first() {
                 Some(pat) => {
-                    let text = feed.unwrap_or("");
+                    let mut text = String::new();
+                    if fl.args.len() > 1 {
+                        for p in &fl.args[1..] {
+                            let ps = match glob::expand(fos, p) {
+                                Ok(ps) => ps,
+                                Err(e) => {
+                                    eprintln!("grep: {p}: {e}");
+                                    return (String::new(), true);
+                                }
+                            };
+                            for pp in ps {
+                                match cmd::cat(fos, &flags::parse(&[pp.as_str()]), None) {
+                                    Ok(c) => {
+                                        text.push_str(&c);
+                                        text.push('\n');
+                                    }
+                                    Err(e) => eprintln!("grep: {pp}: {e}"),
+                                }
+                            }
+                        }
+                    } else {
+                        text.push_str(feed.unwrap_or(""));
+                    }
                     let out = text
                         .lines()
                         .filter(|l| l.contains(pat.as_str()))
@@ -276,7 +311,7 @@ fn exec(fos: &mut FileOs, toks: &[&str], feed: Option<&str>, mid: bool) -> (Stri
                         .join("\n");
                     return (out, true);
                 }
-                None => eprintln!("用法: grep <pattern>"),
+                None => eprintln!("用法: grep <pattern> [file]"),
             }
         }
         "wc" => {
@@ -295,23 +330,29 @@ fn exec(fos: &mut FileOs, toks: &[&str], feed: Option<&str>, mid: bool) -> (Stri
 }
 
 fn help() {
-    println!("可用命令:");
-    println!("  format                重新格式化当前镜像");
-    println!("  mkdir <path>          创建目录");
-    println!("  ls [-a] [path]        列出目录内容, 别名 dir, -a 含隐藏项");
+    println!("便捷命令:");
+    println!("  ls [-la] [path]       列出目录, -l 长格式, -a 含隐藏项, 别名 dir");
     println!("  cd <path>             切换当前目录");
     println!("  pwd                   显示当前目录");
-    println!("  rm [-rf] <path>       删除文件, -r 递归删目录, -f 不存在不报错");
+    println!("  mkdir [-p] <path>     创建目录, -p 逐级创建");
+    println!("  rm [-rf] <path>       删除, -r 递归删目录, -f 不存在不报错, 支持 * ?");
+    println!("  cat <file...>         输出文件全部内容");
+    println!("  head [-n] <file>      前 n 行, 默认 10");
+    println!("  tail [-n] <file>      后 n 行, 默认 10");
+    println!("  echo <text> [>|>> f]  输出或重定向写入, >> 追加");
+    println!("  grep <pattern> [file] 按行过滤");
+    println!("  wc                    统计管道输入行数与字节数");
+    println!("  df                    显示磁盘用量");
+    println!("  cls                   清屏, 别名 clear");
+    println!("  exit                  保存并退出");
+    println!("fd 原语 (原理演示):");
     println!("  create <path>         创建空文件");
     println!("  open [-rwac] <path>   打开文件返回 fd, -w 截断 -a 追加 -c 不存在则建");
     println!("  close <fd>            关闭文件");
     println!("  read <fd> <len>       从游标读取字节");
     println!("  write <fd> <text>     在游标处写入文本");
-    println!("  df                    显示磁盘用量");
-    println!("  grep <pattern>        按行过滤管道输入");
-    println!("  wc                    统计管道输入行数与字节数");
-    println!("  cls                   清屏, 别名 clear");
-    println!("  exit                  保存并退出");
+    println!("其他:");
+    println!("  format                重新格式化当前镜像");
 }
 
 fn clear() {
