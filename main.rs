@@ -114,7 +114,7 @@ fn main() {
 fn pipe_ok(cmd: &str) -> bool {
     matches!(
         cmd,
-        "dir" | "ls" | "pwd" | "df" | "grep" | "wc" | "echo" | "cat" | "head" | "tail"
+        "dir" | "ls" | "pwd" | "df" | "grep" | "wc" | "echo" | "cat" | "head" | "tail" | "tree"
     )
 }
 
@@ -321,6 +321,29 @@ fn exec(fos: &mut FileOs, toks: &[&str], feed: Option<&str>, mid: bool) -> (Stri
                 true,
             );
         }
+        "cp" => {
+            let fl = flags::parse(&toks[1..]);
+            if let Err(e) = cmd::cp(fos, &fl) {
+                eprintln!("cp 失败: {e}");
+            } else {
+                return (String::new(), true);
+            }
+        }
+        "mv" => {
+            let fl = flags::parse(&toks[1..]);
+            if let Err(e) = cmd::mv(fos, &fl) {
+                eprintln!("mv 失败: {e}");
+            } else {
+                return (String::new(), true);
+            }
+        }
+        "tree" => {
+            let fl = flags::parse(&toks[1..]);
+            match cmd::tree(fos, &fl) {
+                Ok(out) => return (out, true),
+                Err(e) => eprintln!("tree 失败: {e}"),
+            }
+        }
         "exit" => return (String::new(), false),
         "help" => help(),
         "cls" | "clear" => clear(),
@@ -336,6 +359,9 @@ fn help() {
     println!("  pwd                   显示当前目录");
     println!("  mkdir [-p] <path>     创建目录, -p 逐级创建");
     println!("  rm [-rf] <path>       删除, -r 递归删目录, -f 不存在不报错, 支持 * ?");
+    println!("  cp [-r] <src> <dst>   复制文件或目录");
+    println!("  mv <src> <dst>        移动或重命名");
+    println!("  tree [-a] [path]      树形显示目录, -a 含隐藏项");
     println!("  cat <file...>         输出文件全部内容");
     println!("  head [-n] <file>      前 n 行, 默认 10");
     println!("  tail [-n] <file>      后 n 行, 默认 10");

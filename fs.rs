@@ -388,6 +388,58 @@ impl FileOs {
         })
     }
 
+    pub fn is_dir(&mut self, path: &str) -> Result<bool, DiskError> {
+        let abs = self.norm(path);
+        match self.lookup(&abs)? {
+            Some(e) => Ok(e.is_dir()),
+            None => Ok(true),
+        }
+    }
+
+    pub fn rename(&mut self, src: &str, dst: &str) -> Result<(), DiskError> {
+        let sabs = self.norm(src);
+        let dabs = self.norm(dst);
+        if sabs == "/" || dabs == "/" {
+            return Err(DiskError::InvalidArg);
+        }
+        if self.is_open(&sabs) {
+            return Err(DiskError::PermissionDenied);
+        }
+        if dabs.starts_with(&format!("{sabs}/")) {
+            return Err(DiskError::InvalidArg);
+        }
+        let e = self.lookup(&sabs)?.ok_or(DiskError::NotFound)?;
+        if self.lookup(&dabs).is_ok() {
+            return Err(DiskError::AlreadyExists);
+        }
+        let (sp, sname) = split_parent(&sabs);
+        let (dp, dname) = split_parent(&dabs);
+        self.mutate(&sp, |ents| {
+            if let Some(s) = ents
+                .iter_mut()
+                .find(|x| !x.is_free() && x.name == enc_name(sname))
+            {
+                s.name.fill(0);
+            }
+            Ok(())
+        })?;
+        let mut ne = e.clone();
+        ne.name = enc_name(dname);
+        self.mutate(&dp, |ents| {
+            if ents
+                .iter()
+                .any(|x| !x.is_free() && x.name == enc_name(dname))
+            {
+                return Err(DiskError::AlreadyExists);
+            }
+            match ents.iter_mut().find(|x| x.is_free()) {
+                Some(s) => *s = ne,
+                None => ents.push(ne),
+            }
+            Ok(())
+        })
+    }
+
     pub fn flush(&mut self) -> Result<(), DiskError> {
         self.fat.flush(&mut self.disk, self.sb.fat_start)?;
         self.disk.flush()?;

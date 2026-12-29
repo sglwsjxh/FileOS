@@ -205,6 +205,126 @@ pub fn mkdir_p(fos: &mut FileOs, fl: &Fl) -> Result<(), DiskError> {
     Ok(())
 }
 
+pub fn cp(fos: &mut FileOs, fl: &Fl) -> Result<(), DiskError> {
+    if fl.args.len() < 2 {
+        return Err(DiskError::InvalidArg);
+    }
+    let rec = flags::has(fl, 'r');
+    let src = fl.args[0].clone();
+    let dst = fl.args[1].clone();
+    let ps = crate::glob::expand(fos, &src)?;
+    for pp in ps {
+        if fos.is_dir(&pp)? {
+            if !rec {
+                return Err(DiskError::IsADirectory);
+            }
+            let target = match fos.is_dir(&dst) {
+                Ok(true) => format!("{dst}/{}", base(&pp)),
+                _ => dst.clone(),
+            };
+            if target == pp || target.starts_with(&format!("{pp}/")) {
+                return Err(DiskError::InvalidArg);
+            }
+            cp_dir(fos, &pp, &target)?;
+        } else {
+            cp_file(fos, &pp, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+fn cp_file(fos: &mut FileOs, src: &str, dst: &str) -> Result<(), DiskError> {
+    let d = match fos.is_dir(dst) {
+        Ok(true) => format!("{dst}/{}", base(src)),
+        _ => dst.to_string(),
+    };
+    let data = read_all(fos, src)?;
+    let fd = fos.open(&d, ofl(false, true, false, true))?;
+    let _ = fos.write(fd, data.as_bytes())?;
+    fos.close(fd)?;
+    Ok(())
+}
+
+fn cp_dir(fos: &mut FileOs, src: &str, dst: &str) -> Result<(), DiskError> {
+    if fos.is_dir(dst).is_err() {
+        fos.mkdir(dst)?;
+    }
+    for e in fos.list(Some(src))? {
+        let sub = format!("{src}/{}", e.name_str());
+        let dsub = format!("{dst}/{}", e.name_str());
+        if e.is_dir() {
+            cp_dir(fos, &sub, &dsub)?;
+        } else {
+            cp_file(fos, &sub, &dsub)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn mv(fos: &mut FileOs, fl: &Fl) -> Result<(), DiskError> {
+    if fl.args.len() != 2 {
+        return Err(DiskError::InvalidArg);
+    }
+    let dst = fl.args[1].clone();
+    let dst_is_dir = fos.is_dir(&dst).unwrap_or(false);
+    for pp in crate::glob::expand(fos, &fl.args[0])? {
+        let target = if dst_is_dir {
+            format!("{dst}/{}", base(&pp))
+        } else {
+            dst.clone()
+        };
+        fos.rename(&pp, &target)?;
+    }
+    Ok(())
+}
+
+pub fn tree(fos: &mut FileOs, fl: &Fl) -> Result<String, DiskError> {
+    let all = flags::has(fl, 'a');
+    let root = fl.args.first().cloned().unwrap_or_else(|| ".".to_string());
+    let mut out = root.clone();
+    tree_walk(fos, &root, "", all, &mut out)?;
+    Ok(out.trim_end().to_string())
+}
+
+fn tree_walk(
+    fos: &mut FileOs,
+    dir: &str,
+    pre: &str,
+    all: bool,
+    out: &mut String,
+) -> Result<(), DiskError> {
+    let mut ents = fos.list(Some(dir))?;
+    if !all {
+        ents.retain(|e| !e.is_hidden());
+    }
+    for (i, e) in ents.iter().enumerate() {
+        let end = i == ents.len() - 1;
+        let branch = if end { "└── " } else { "├── " };
+        out.push('\n');
+        out.push_str(pre);
+        out.push_str(branch);
+        out.push_str(&e.name_str());
+        if e.is_dir() {
+            let child_pre = format!("{pre}{}", if end { "    " } else { "│   " });
+            tree_walk(
+                fos,
+                &format!("{dir}/{}", e.name_str()),
+                &child_pre,
+                all,
+                out,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn base(p: &str) -> &str {
+    match p.rfind('/') {
+        Some(i) => &p[i + 1..],
+        None => p,
+    }
+}
+
 fn fmt_ts(ts: u32) -> String {
     if ts == 0 {
         return "-".to_string();
