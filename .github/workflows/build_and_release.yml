@@ -32,7 +32,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = if ($IsWindows) { ".\target\release\fileos.exe" } else { "./target/release/fileos" }
-          $cmds = "format","create t.txt","open t.txt rw","write 0 release","seek 0 0","read 0 7","close 0","exit"
+          $cmds = "format","echo release > t.txt","cat t.txt","df","exit"
           $out = ($cmds | Out-String | & $exe rel.img) -join "`n"
           Remove-Item rel.img -Force
           if ($out -notmatch "release") { Write-Error "smoke test failed" }

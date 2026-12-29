@@ -33,7 +33,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = if ($IsWindows) { ".\target\debug\fileos.exe" } else { "./target/debug/fileos" }
-          $cmds = "format","mkdir /docs","cd /docs","create a.txt","open a.txt rw","write 0 hello ci","seek 0 0","read 0 9","close 0","df","exit"
+          $cmds = "format","mkdir /docs","echo hello ci > /docs/a.txt","cat /docs/a.txt","ls /docs | grep a","head -1 /docs/a.txt","df","exit"
           $out = ($cmds | Out-String | & $exe ci.img) -join "`n"
           Remove-Item ci.img -Force
           if ($out -notmatch "hello ci") { Write-Error "smoke test failed: content not roundtripped" }
