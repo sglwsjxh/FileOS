@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: fmt
+        run: cargo fmt --check
+
+      - name: clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: build
+        run: cargo build
+
+      - name: smoke test
+        shell: pwsh
+        run: |
+          $exe = if ($IsWindows) { ".\target\debug\fileos.exe" } else { "./target/debug/fileos" }
+          $cmds = "format","mkdir /docs","cd /docs","create a.txt","open a.txt rw","write 0 hello ci","seek 0 0","read 0 9","close 0","df","exit"
+          $out = ($cmds | Out-String | & $exe ci.img) -join "`n"
+          Remove-Item ci.img -Force
+          if ($out -notmatch "hello ci") { Write-Error "smoke test failed: content not roundtripped" }
+          if ($out -notmatch "total: 131072 blocks") { Write-Error "smoke test failed: df output unexpected" }
+          Write-Host $out
