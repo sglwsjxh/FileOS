@@ -43,7 +43,7 @@ jobs:
           $exe = if ($IsWindows) { "target/release/fileos.exe" } else { "target/release/fileos" }
           Compress-Archive -Path $exe -DestinationPath "fileos-${{ matrix.target }}.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: fileos-${{ matrix.target }}
           path: fileos-*.zip
