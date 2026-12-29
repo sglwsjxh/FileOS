@@ -64,7 +64,7 @@ fn main() {
                 },
                 "exit" => break,
                 "help" => help(),
-                "cls" => clear(),
+                "cls" | "clear" => clear(),
                 _ => eprintln!("未挂载, 仅支持 format/exit/help/cls"),
             },
         }
@@ -101,7 +101,7 @@ fn exec(fos: &mut FileOs, toks: &[&str]) -> bool {
                 eprintln!("用法: rmdir <path>");
             }
         }
-        "dir" => match fos.list(toks.get(1).copied()) {
+        "dir" | "ls" => match fos.list(toks.get(1).copied()) {
             Ok(ents) => {
                 for e in &ents {
                     let tag = if e.is_dir() { "[dir]" } else { "[file]" };
@@ -212,7 +212,7 @@ fn exec(fos: &mut FileOs, toks: &[&str]) -> bool {
         },
         "exit" => return false,
         "help" => help(),
-        "cls" => clear(),
+        "cls" | "clear" => clear(),
         _ => eprintln!("未知命令: {}, 输入 help 查看用法", toks[0]),
     }
     true
@@ -223,7 +223,7 @@ fn help() {
     println!("  format                重新格式化当前镜像");
     println!("  mkdir <path>          创建目录");
     println!("  rmdir <path>          删除空目录");
-    println!("  dir [path]            列出目录内容");
+    println!("  dir [path]            列出目录内容, 别名 ls");
     println!("  cd <path>             切换当前目录");
     println!("  create <path>         创建空文件");
     println!("  delete <path>         删除文件");
@@ -233,7 +233,7 @@ fn help() {
     println!("  write <fd> <text>     在游标处写入文本");
     println!("  seek <fd> <pos>       移动游标");
     println!("  df                    显示磁盘用量");
-    println!("  cls                   清屏");
+    println!("  cls                   清屏, 别名 clear");
     println!("  exit                  保存并退出");
 }
 
