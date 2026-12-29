@@ -17,6 +17,14 @@ pub enum OpenMode {
     ReadWrite,
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct OFlag {
+    pub r: bool,
+    pub w: bool,
+    pub a: bool,
+    pub c: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct DfInfo {
     pub total_blocks: u32,
@@ -122,33 +130,6 @@ impl FileOs {
         })
     }
 
-    pub fn rmdir(&mut self, path: &str) -> Result<(), DiskError> {
-        let abs = self.norm(path);
-        if abs == "/" || self.is_open(&abs) {
-            return Err(DiskError::PermissionDenied);
-        }
-        let e = self.lookup(&abs)?.ok_or(DiskError::NotFound)?;
-        if !e.is_dir() {
-            return Err(DiskError::NotADirectory);
-        }
-        if self.rd_dir(&Some(e.clone()))?.iter().any(|x| !x.is_free()) {
-            return Err(DiskError::DirectoryNotEmpty);
-        }
-        if e.first_block != 0 {
-            self.fat.free_chain(e.first_block);
-        }
-        let (pabs, name) = split_parent(&abs);
-        self.mutate(&pabs, |ents| {
-            if let Some(s) = ents
-                .iter_mut()
-                .find(|x| !x.is_free() && x.name == enc_name(name))
-            {
-                s.name.fill(0);
-            }
-            Ok(())
-        })
-    }
-
     pub fn list(&mut self, path: Option<&str>) -> Result<Vec<DirEntry>, DiskError> {
         let abs = match path {
             Some(p) => self.norm(p),
@@ -192,7 +173,7 @@ impl FileOs {
         })
     }
 
-    pub fn delete(&mut self, path: &str) -> Result<(), DiskError> {
+    pub fn rm(&mut self, path: &str, rec: bool) -> Result<(), DiskError> {
         let abs = self.norm(path);
         if abs == "/" {
             return Err(DiskError::NotFound);
@@ -202,8 +183,18 @@ impl FileOs {
         }
         let e = self.lookup(&abs)?.ok_or(DiskError::NotFound)?;
         if e.is_dir() {
-            return Err(DiskError::NotADirectory);
+            if !rec {
+                return Err(DiskError::IsADirectory);
+            }
+            for c in self.rd_dir(&Some(e.clone()))? {
+                if c.is_free() {
+                    continue;
+                }
+                let sub = format!("{abs}/{}", c.name_str());
+                self.rm(&sub, true)?;
+            }
         }
+        let e = self.lookup(&abs)?.ok_or(DiskError::NotFound)?;
         if e.first_block != 0 {
             self.fat.free_chain(e.first_block);
         }
@@ -219,12 +210,33 @@ impl FileOs {
         })
     }
 
-    pub fn open(&mut self, path: &str, mode: OpenMode) -> Result<usize, DiskError> {
+    pub fn open(&mut self, path: &str, f: OFlag) -> Result<usize, DiskError> {
+        if f.w && f.a {
+            return Err(DiskError::InvalidArg);
+        }
         let abs = self.norm(path);
-        let e = self.lookup(&abs)?.ok_or(DiskError::NotFound)?;
+        if abs == "/" {
+            return Err(DiskError::NotADirectory);
+        }
+        if self.lookup(&abs).is_err() && f.c {
+            self.create(&abs)?;
+        }
+        let mut e = self.lookup(&abs)?.ok_or(DiskError::NotFound)?;
         if e.is_dir() {
             return Err(DiskError::NotADirectory);
         }
+        if f.w && e.first_block != 0 {
+            self.fat.free_chain(e.first_block);
+            self.upd_ent(&abs, 0, 0, now_ts())?;
+            e.first_block = 0;
+            e.size = 0;
+        }
+        let mode = match (f.r, f.w || f.a) {
+            (true, true) => OpenMode::ReadWrite,
+            (false, true) => OpenMode::WriteOnly,
+            _ => OpenMode::ReadOnly,
+        };
+        let cur = if f.a { e.size } else { 0 };
         let i = self
             .tbl
             .iter()
@@ -234,7 +246,7 @@ impl FileOs {
             path: abs,
             fb: e.first_block,
             size: e.size,
-            cur: 0,
+            cur,
             mode,
             occ: true,
         };
@@ -364,18 +376,6 @@ impl FileOs {
         s.cur = end;
         self.upd_ent(&path, fb, nsize, now)?;
         Ok(data.len() as u32)
-    }
-
-    pub fn seek(&mut self, fd: usize, pos: u32) -> Result<(), DiskError> {
-        let s = self.tbl.get(fd).ok_or(DiskError::BadFd)?;
-        if !s.occ {
-            return Err(DiskError::BadFd);
-        }
-        if pos > s.size {
-            return Err(DiskError::BadFd);
-        }
-        self.tbl[fd].cur = pos;
-        Ok(())
     }
 
     pub fn df(&mut self) -> Result<DfInfo, DiskError> {

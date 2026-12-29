@@ -8,12 +8,17 @@ pub(crate) mod disk;
 pub(crate) mod error;
 #[path = "src/fat.rs"]
 pub(crate) mod fat;
+#[path = "flags.rs"]
+pub(crate) mod flags;
 #[path = "fs.rs"]
 pub(crate) mod fs;
+#[path = "glob.rs"]
+pub(crate) mod glob;
 #[path = "src/superblock.rs"]
 pub(crate) mod superblock;
 
-use fs::{FileOs, OpenMode};
+use error::DiskError;
+use fs::{FileOs, OFlag};
 
 fn main() {
     let img = std::env::args()
@@ -44,29 +49,56 @@ fn main() {
         if io::stdin().lock().read_line(&mut ln).unwrap_or(0) == 0 {
             break;
         }
-        let toks: Vec<&str> = ln.split_whitespace().collect();
-        if toks.is_empty() {
-            continue;
-        }
-        match &mut fos {
-            Some(f) => {
-                if !exec(f, &toks) {
+        let mut alive = true;
+        for seg in ln.split(';') {
+            if !alive {
+                break;
+            }
+            let pipes: Vec<Vec<&str>> = seg
+                .split('|')
+                .map(|s| s.split_whitespace().collect::<Vec<&str>>())
+                .filter(|t| !t.is_empty())
+                .collect();
+            if pipes.is_empty() {
+                continue;
+            }
+            let mut feed: Option<String> = None;
+            for (i, toks) in pipes.iter().enumerate() {
+                let mid = i + 1 < pipes.len();
+                match &mut fos {
+                    Some(f) => {
+                        let (out, cont) = exec(f, toks, feed.as_deref(), mid);
+                        if mid {
+                            feed = Some(out);
+                        } else if !out.is_empty() {
+                            println!("{out}");
+                        }
+                        alive = cont;
+                    }
+                    None => {
+                        feed = None;
+                        match toks[0] {
+                            "format" => match FileOs::format(&p) {
+                                Ok(nf) => {
+                                    println!("格式化完成");
+                                    fos = Some(nf);
+                                }
+                                Err(e) => eprintln!("format 失败: {e}"),
+                            },
+                            "exit" => alive = false,
+                            "help" => help(),
+                            "cls" | "clear" => clear(),
+                            _ => eprintln!("未挂载, 仅支持 format/exit/help/cls"),
+                        }
+                    }
+                }
+                if !alive {
                     break;
                 }
             }
-            None => match toks[0] {
-                "format" => match FileOs::format(&p) {
-                    Ok(f) => {
-                        println!("格式化完成");
-                        fos = Some(f);
-                    }
-                    Err(e) => eprintln!("format 失败: {e}"),
-                },
-                "exit" => break,
-                "help" => help(),
-                "cls" | "clear" => clear(),
-                _ => eprintln!("未挂载, 仅支持 format/exit/help/cls"),
-            },
+        }
+        if !alive {
+            break;
         }
     }
     if let Some(f) = &mut fos
@@ -77,39 +109,50 @@ fn main() {
     println!("再见");
 }
 
-fn exec(fos: &mut FileOs, toks: &[&str]) -> bool {
+fn pipe_ok(cmd: &str) -> bool {
+    matches!(cmd, "dir" | "ls" | "pwd" | "df" | "grep" | "wc")
+}
+
+fn exec(fos: &mut FileOs, toks: &[&str], feed: Option<&str>, mid: bool) -> (String, bool) {
+    if mid && !pipe_ok(toks[0]) {
+        eprintln!("{} 不支持在管道中使用", toks[0]);
+        return (String::new(), true);
+    }
     match toks[0] {
         "format" => match FileOs::format(&fos.image_path) {
             Ok(nf) => *fos = nf,
             Err(e) => eprintln!("format 失败: {e}"),
         },
         "mkdir" => {
-            if let Some(p) = toks.get(1) {
-                if let Err(e) = fos.mkdir(p) {
-                    eprintln!("mkdir 失败: {e}");
-                }
-            } else {
+            let fl = flags::parse(&toks[1..]);
+            if fl.args.is_empty() {
                 eprintln!("用法: mkdir <path>");
-            }
-        }
-        "rmdir" => {
-            if let Some(p) = toks.get(1) {
-                if let Err(e) = fos.rmdir(p) {
-                    eprintln!("rmdir 失败: {e}");
-                }
             } else {
-                eprintln!("用法: rmdir <path>");
-            }
-        }
-        "dir" | "ls" => match fos.list(toks.get(1).copied()) {
-            Ok(ents) => {
-                for e in &ents {
-                    let tag = if e.is_dir() { "[dir]" } else { "[file]" };
-                    println!("{tag:<6}{:<24}{:>10}", e.name_str(), e.size);
+                for p in &fl.args {
+                    if let Err(e) = fos.mkdir(p) {
+                        eprintln!("mkdir 失败: {e}");
+                    }
                 }
             }
-            Err(e) => eprintln!("dir 失败: {e}"),
-        },
+        }
+        "dir" | "ls" => {
+            let fl = flags::parse(&toks[1..]);
+            let p = fl.args.first().map(|s| s.as_str());
+            match fos.list(p) {
+                Ok(ents) => {
+                    let mut out = String::new();
+                    for e in &ents {
+                        if e.is_hidden() && !flags::has(&fl, 'a') {
+                            continue;
+                        }
+                        let tag = if e.is_dir() { "[dir]" } else { "[file]" };
+                        out.push_str(&format!("{tag:<6}{:<24}{:>10}\n", e.name_str(), e.size));
+                    }
+                    return (out.trim_end().to_string(), true);
+                }
+                Err(e) => eprintln!("ls 失败: {e}"),
+            }
+        }
         "cd" => {
             if let Some(p) = toks.get(1) {
                 if let Err(e) = fos.cd(p) {
@@ -119,6 +162,7 @@ fn exec(fos: &mut FileOs, toks: &[&str]) -> bool {
                 eprintln!("用法: cd <path>");
             }
         }
+        "pwd" => return (fos.cwd().to_string(), true),
         "create" => {
             if let Some(p) = toks.get(1) {
                 if let Err(e) = fos.create(p) {
@@ -128,30 +172,45 @@ fn exec(fos: &mut FileOs, toks: &[&str]) -> bool {
                 eprintln!("用法: create <path>");
             }
         }
-        "delete" => {
-            if let Some(p) = toks.get(1) {
-                if let Err(e) = fos.delete(p) {
-                    eprintln!("delete 失败: {e}");
-                }
+        "rm" => {
+            let fl = flags::parse(&toks[1..]);
+            if fl.args.is_empty() {
+                eprintln!("用法: rm [-rf] <path>");
             } else {
-                eprintln!("用法: delete <path>");
+                let rec = flags::has(&fl, 'r');
+                let force = flags::has(&fl, 'f');
+                for p in &fl.args {
+                    let ps = match glob::expand(fos, p) {
+                        Ok(ps) => ps,
+                        Err(DiskError::NotFound) if force => continue,
+                        Err(e) => {
+                            eprintln!("rm: {p}: {e}");
+                            continue;
+                        }
+                    };
+                    for pp in &ps {
+                        if let Err(e) = fos.rm(pp, rec)
+                            && !(force && matches!(e, DiskError::NotFound))
+                        {
+                            eprintln!("rm: {pp}: {e}");
+                        }
+                    }
+                }
             }
         }
         "open" => {
-            if toks.len() < 3 {
-                eprintln!("用法: open <path> <r|w|rw>");
+            let fl = flags::parse(&toks[1..]);
+            if fl.args.len() != 1 {
+                eprintln!("用法: open <-rwac...> <path>");
             } else {
-                let mode = match toks[2] {
-                    "r" => OpenMode::ReadOnly,
-                    "w" => OpenMode::WriteOnly,
-                    "rw" => OpenMode::ReadWrite,
-                    _ => {
-                        eprintln!("模式须为 r|w|rw");
-                        return true;
-                    }
+                let of = OFlag {
+                    r: flags::has(&fl, 'r'),
+                    w: flags::has(&fl, 'w'),
+                    a: flags::has(&fl, 'a'),
+                    c: flags::has(&fl, 'c'),
                 };
-                match fos.open(toks[1], mode) {
-                    Ok(fd) => println!("fd = {fd}"),
+                match fos.open(&fl.args[0], of) {
+                    Ok(fd) => return (format!("fd = {fd}"), true),
                     Err(e) => eprintln!("open 失败: {e}"),
                 }
             }
@@ -171,7 +230,9 @@ fn exec(fos: &mut FileOs, toks: &[&str]) -> bool {
                 toks.get(2).and_then(|s| s.parse().ok()),
             ) {
                 match fos.read(fd, len) {
-                    Ok(data) => println!("{}", String::from_utf8_lossy(&data)),
+                    Ok(data) => {
+                        return (String::from_utf8_lossy(&data).trim_end().to_string(), true);
+                    }
                     Err(e) => eprintln!("read 失败: {e}"),
                 }
             } else {
@@ -184,55 +245,71 @@ fn exec(fos: &mut FileOs, toks: &[&str]) -> bool {
             } else if let Ok(fd) = toks[1].parse::<usize>() {
                 let text = toks[2..].join(" ");
                 match fos.write(fd, text.as_bytes()) {
-                    Ok(n) => println!("写入 {n} 字节"),
+                    Ok(n) => return (format!("写入 {n} 字节"), true),
                     Err(e) => eprintln!("write 失败: {e}"),
                 }
             } else {
                 eprintln!("fd 须为数字");
             }
         }
-        "seek" => {
-            if let (Some(fd), Some(pos)) = (
-                toks.get(1).and_then(|s| s.parse().ok()),
-                toks.get(2).and_then(|s| s.parse().ok()),
-            ) {
-                if let Err(e) = fos.seek(fd, pos) {
-                    eprintln!("seek 失败: {e}");
-                }
-            } else {
-                eprintln!("用法: seek <fd> <pos>");
-            }
-        }
         "df" => match fos.df() {
-            Ok(info) => println!(
-                "total: {} blocks, free: {}, used: {}",
-                info.total_blocks, info.free_blocks, info.used_blocks
-            ),
+            Ok(info) => {
+                return (
+                    format!(
+                        "total: {} blocks, free: {}, used: {}",
+                        info.total_blocks, info.free_blocks, info.used_blocks
+                    ),
+                    true,
+                );
+            }
             Err(e) => eprintln!("df 失败: {e}"),
         },
-        "exit" => return false,
+        "grep" => {
+            let fl = flags::parse(&toks[1..]);
+            match fl.args.first() {
+                Some(pat) => {
+                    let text = feed.unwrap_or("");
+                    let out = text
+                        .lines()
+                        .filter(|l| l.contains(pat.as_str()))
+                        .collect::<Vec<&str>>()
+                        .join("\n");
+                    return (out, true);
+                }
+                None => eprintln!("用法: grep <pattern>"),
+            }
+        }
+        "wc" => {
+            let text = feed.unwrap_or("");
+            return (
+                format!("{} 行, {} 字节", text.lines().count(), text.len()),
+                true,
+            );
+        }
+        "exit" => return (String::new(), false),
         "help" => help(),
         "cls" | "clear" => clear(),
         _ => eprintln!("未知命令: {}, 输入 help 查看用法", toks[0]),
     }
-    true
+    (String::new(), true)
 }
 
 fn help() {
     println!("可用命令:");
     println!("  format                重新格式化当前镜像");
     println!("  mkdir <path>          创建目录");
-    println!("  rmdir <path>          删除空目录");
-    println!("  dir [path]            列出目录内容, 别名 ls");
+    println!("  ls [-a] [path]        列出目录内容, 别名 dir, -a 含隐藏项");
     println!("  cd <path>             切换当前目录");
+    println!("  pwd                   显示当前目录");
+    println!("  rm [-rf] <path>       删除文件, -r 递归删目录, -f 不存在不报错");
     println!("  create <path>         创建空文件");
-    println!("  delete <path>         删除文件");
-    println!("  open <path> <r|w|rw>  打开文件, 返回 fd");
+    println!("  open [-rwac] <path>   打开文件返回 fd, -w 截断 -a 追加 -c 不存在则建");
     println!("  close <fd>            关闭文件");
     println!("  read <fd> <len>       从游标读取字节");
     println!("  write <fd> <text>     在游标处写入文本");
-    println!("  seek <fd> <pos>       移动游标");
     println!("  df                    显示磁盘用量");
+    println!("  grep <pattern>        按行过滤管道输入");
+    println!("  wc                    统计管道输入行数与字节数");
     println!("  cls                   清屏, 别名 clear");
     println!("  exit                  保存并退出");
 }

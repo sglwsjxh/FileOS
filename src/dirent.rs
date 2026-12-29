@@ -65,6 +65,10 @@ impl DirEntry {
         self.name[0] == 0
     }
 
+    pub fn is_hidden(&self) -> bool {
+        self.name[0] == b'.'
+    }
+
     pub fn to_bytes(&self) -> [u8; DIRENT_SIZE] {
         let mut buf = [0u8; DIRENT_SIZE];
         buf[..NAME_LEN].copy_from_slice(&self.name);
