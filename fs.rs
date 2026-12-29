@@ -414,6 +414,7 @@ impl FileOs {
         }
         let (sp, sname) = split_parent(&sabs);
         let (dp, dname) = split_parent(&dabs);
+        self.lookup_dir(&dp)?;
         self.mutate(&sp, |ents| {
             if let Some(s) = ents
                 .iter_mut()
